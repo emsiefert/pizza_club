@@ -1,0 +1,638 @@
+---
+title: "Foster Lab Pizza Club 2026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 1
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+library(readxl)
+library(dplyr)
+library(stringr)
+library(readr)
+library(knitr)
+library(htmltools)
+
+# The original spreadsheet has full names, so it isn't on GitHub.
+# Without it, the cleaning steps are skipped and the saved clean CSV is used.
+raw_file   <- "data/pizza_club_2026.xlsx"
+clean_file <- "data/pizza_club_2026_clean.csv"
+has_raw    <- file.exists(raw_file)
+```
+
+<!--
+CLEANING (runs first, but is hidden from the finished page)
+
+Turns the original form responses into data/pizza_club_2026_clean.csv.
+Only runs if you have the original spreadsheet. Everything after this chunk
+uses the clean CSV.
+-->
+
+```{r clean, eval=has_raw, include=FALSE}
+# ---- Read the form responses ----
+# The form's column names are whole paragraphs, so they get short names here.
+raw <- read_excel(
+  raw_file,
+  skip = 1,
+  col_names = c(
+    "timestamp", "name", "spot",
+    "crust", "sauce", "cheese", "toppings", "balance", "experience",
+    "vibe", "defend", "notes", "sides"
+  ),
+  col_types = c("date", rep("text", 2), rep("numeric", 6), rep("text", 3), "numeric")
+)
+
+# ---- Fix the names ----
+# People: keep the first word only, which drops last names and stray spaces.
+# Spots: ignore capitals, spaces and punctuation, then match the start of the name.
+# If a new spot shows up, add a line for it to clean_spot(), and add its
+# location to data/pizza_spots.csv.
+clean_spot <- function(x) {
+  key <- str_remove_all(str_to_lower(x), "[^a-z]")
+  case_when(
+    str_starts(key, "squarepie")           ~ "Square Pie",
+    str_starts(key, "sally")               ~ "Sally",
+    str_starts(key, "(pizza)?shackamaxon") ~ "Pizza Shackamaxon",
+    str_starts(key, "char")                ~ "Char",
+    str_starts(key, "angelo")              ~ "Angelo's",
+    str_starts(key, "sorellina")           ~ "Sorellina",
+    str_starts(key, "pizzata")             ~ "Pizzata",
+    str_starts(key, "paulie?g")            ~ "Paulie Gee's",
+    str_starts(key, "doughhead")           ~ "Dough Head"
+  )
+}
+
+named <- raw |>
+  mutate(
+    name     = str_to_title(word(str_squish(name), 1)),
+    spot_raw = spot,
+    spot     = clean_spot(spot)
+  )
+
+# Stop if a spot wasn't recognized, instead of quietly losing it
+unknown <- unique(named$spot_raw[is.na(named$spot)])
+if (length(unknown) > 0) {
+  stop("Add these spots to clean_spot(): ", paste(unknown, collapse = ", "))
+}
+
+# ---- One row per person per spot ----
+# Some people sent their sides and drinks score later, as a separate response.
+# Those get folded into their main rating. A sides score of 0 meant the spot had
+# no sides, so it becomes blank.
+first_value <- function(x) x[!is.na(x)][1]
+
+cleaned <- named |>
+  arrange(timestamp) |>
+  group_by(name, spot) |>
+  summarise(
+    date = as.Date(min(timestamp)),
+    across(c(crust:experience, sides, vibe, defend), first_value),
+    notes = na_if(str_c(notes[!is.na(notes)], collapse = "\n\n"), ""),
+    .groups = "drop"
+  ) |>
+  mutate(sides = na_if(sides, 0)) |>
+  # Put spots in the order the club visited them
+  group_by(spot) |>
+  mutate(first_visit = min(date)) |>
+  ungroup() |>
+  arrange(first_visit, spot, name) |>
+  select(date, name, spot, crust:experience, sides, vibe, defend, notes)
+
+# ---- Save the clean version ----
+# write_excel_csv() so the emoji show up properly if you open it in Excel
+write_excel_csv(cleaned, clean_file, na = "")
+```
+
+```{r load, include=FALSE}
+pizza <- read_csv(clean_file)
+
+# One row per spot, in the order the club rated them
+spots <- pizza |>
+  group_by(spot) |>
+  summarise(first_rated = min(date), raters = n()) |>
+  arrange(first_rated) |>
+  mutate(stop = row_number(), month = format(first_rated, "%B")) |>
+  left_join(read_csv("data/pizza_spots.csv"), by = "spot")
+
+if (anyNA(spots$lat)) {
+  stop("Add these spots to data/pizza_spots.csv: ",
+       paste(spots$spot[is.na(spots$lat)], collapse = ", "))
+}
+```
+
+```{css, echo=FALSE}
+body { background: #fbf6e6; color: #4a2c1a; }
+h1, h2 { color: #b5271d; font-weight: 800; }
+/* Page title > main sections > smaller headings */
+h1.title { font-size: clamp(42px, 8vw, 60px); }
+h1:not(.title) { font-size: clamp(33px, 6vw, 50px); line-height: 1.1; margin: 80px 0 22px;
+                 padding-top: 26px; border-top: 6px solid #f6c453; }
+h2 { font-size: clamp(22px, 3.4vw, 27px); margin-top: 34px; }
+@media (max-width: 767px) { table { display: block; overflow-x: auto; } }
+```
+
+# Our year in pizza
+
+`r n_distinct(pizza$name)` people, `r nrow(spots)` pizza spots and
+`r nrow(pizza)` ratings.
+
+## The club
+
+```{r people, echo=FALSE}
+people <- count(pizza, name)
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-people { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 28px; }
+.pc-person { background: #f6c453; border: 3px solid #d98a3d; border-radius: 999px;
+             padding: 6px 18px; font-size: 17px; font-weight: 700; }
+.pc-person small { color: #4a2c1a; font-weight: 400; margin-left: 4px; }
+")),
+  div(class = "pc-people", lapply(seq_len(nrow(people)), function(i) {
+    div(class = "pc-person", people$name[i],
+        tags$small(paste(people$n[i], if (people$n[i] == 1) "spot" else "spots")))
+  }))
+))
+```
+
+## Where we went
+
+```{r places, echo=FALSE}
+spots |>
+  select(` ` = stop, Spot = spot, Neighborhood = neighborhood, Address = address,
+         Month = month, `People who rated it` = raters) |>
+  kable(align = "cllllc")
+```
+
+## Mapping the pizza
+
+Click a pizza to see how we rated it.
+
+```{r map, echo=FALSE}
+# Everything the map needs is built into the page, so it works offline.
+# When there's internet, a sharper zoomable map loads on top (OpenFreeMap, no key).
+# Locations and which side each tag sits on come from data/pizza_spots.csv.
+read_text   <- function(path) paste(readLines(path, warn = FALSE), collapse = "\n")
+leaflet_css <- gsub("url\\([^)]*\\)", "none", read_text("lib/leaflet.css"))
+background  <- image_uri("data/philly_map.jpg")
+
+map_data <- jsonlite::toJSON(
+  select(spots, stop, spot, address, month, lat, lon, label_side), digits = 6
+)
+
+browsable(tagList(
+  tags$style(HTML(leaflet_css)),
+  tags$style(HTML("
+.pc-map { height: 620px; border: 5px solid #d98a3d; border-radius: 18px; margin: 12px 0 28px; }
+.leaflet-tooltip.pc-tag { background: #b5271d; color: #fff; border: 0; border-radius: 8px;
+             font-size: 13px; font-weight: 700; padding: 3px 9px; }
+.leaflet-tooltip-left.pc-tag::before { border-left-color: #b5271d; }
+.leaflet-tooltip-right.pc-tag::before { border-right-color: #b5271d; }
+")),
+  tags$script(HTML(read_text("lib/leaflet.js"))),
+  div(id = "pizza-map", class = "pc-map"),
+  tags$script(HTML(paste0("
+(function () {
+  var spots = ", map_data, ";
+  var map = L.map('pizza-map', { scrollWheelZoom: false, zoomSnap: 0.25 });
+  map.fitBounds(spots.map(function (s) { return [s.lat, s.lon]; }), { padding: [70, 45] });
+  // Built-in background: the numbers are the edges of data/philly_map.jpg
+  L.imageOverlay('", background, "',
+    [[39.900043, -75.233248], [40.005316, -75.078752]],
+    { pane: 'tilePane', zIndex: -1 }).addTo(map);
+
+  // Sharper live map, only if the web is reachable
+  function load(src, next) {
+    var el = document.createElement('script');
+    el.src = src; el.onload = next; document.head.appendChild(el);
+  }
+  load('https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js', function () {
+    load('https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js', function () {
+      try {
+        L.maplibreGL({ style: 'https://tiles.openfreemap.org/styles/bright' }).addTo(map);
+      } catch (e) { /* keep the built-in background */ }
+    });
+  });
+  map.attributionControl.addAttribution(
+    'OpenFreeMap &copy; OpenMapTiles, data from OpenStreetMap');
+  var pie = L.divIcon({ className: '', iconSize: [26, 26], html:
+    '<svg width=\"26\" height=\"26\" viewBox=\"0 0 26 26\">' +
+    '<circle cx=\"13\" cy=\"13\" r=\"12.5\" fill=\"#c9742f\"/>' +
+    '<circle cx=\"13\" cy=\"13\" r=\"9.5\" fill=\"#f9d056\"/>' +
+    '<g fill=\"#c0282d\"><circle cx=\"10\" cy=\"9\" r=\"2.4\"/>' +
+    '<circle cx=\"17\" cy=\"12\" r=\"2.4\"/><circle cx=\"11\" cy=\"17\" r=\"2.4\"/></g></svg>' });
+  spots.forEach(function (s) {
+    // Clicking a pizza or its tag jumps to that spot's card further down
+    L.marker([s.lat, s.lon], { icon: pie, alt: 'See the ratings for ' + s.spot }).addTo(map)
+      .on('click', function () {
+        var card = document.getElementById('spot-' + s.stop);
+        var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (card) card.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+      })
+      .bindTooltip(s.stop + '. ' + s.spot, {
+        permanent: true, interactive: true, direction: s.label_side, className: 'pc-tag',
+        offset: [s.label_side === 'left' ? -12 : 12, 0]
+      });
+  });
+})();
+")))
+))
+```
+
+# Overall pizza experience
+
+Every rating from every spot, all together.
+
+```{r pizza-art, include=FALSE}
+source("R/pizza_art.R")
+
+# The six scores, used by the winners and the spot cards
+score_names <- c("crust", "sauce", "cheese", "toppings", "balance", "experience")
+```
+
+## The vibe check
+
+```{r vibe, echo=FALSE}
+# The better the vibe, the more toppings
+vibes <- tribble(
+  ~icon, ~label,                        ~style,       ~pull,
+  "😍",  "I’d order this unprompted",   "loaded",     16,
+  "😋",  "I’d eat this again",          "just_pepperoni", 0,
+  "😐",  "It’s fine",                   "cheese",     0
+)
+
+vibe_counts <- pizza |>
+  count(label = str_squish(str_remove(vibe, "^\\S+"))) |>
+  full_join(vibes, by = "label") |>
+  arrange(match(label, vibes$label))
+
+if (anyNA(vibe_counts)) stop("A vibe has no votes or no slice style: check the vibes table")
+
+pizza_pie(vibe_counts, "Vibe check")
+```
+
+## Would you defend this pizza in public?
+
+```{r defend, echo=FALSE}
+defend_counts <- pizza |>
+  count(defend) |>
+  mutate(
+    label = if_else(defend == "Yes", "Yes, proudly", "No, sorry"),
+    icon  = if_else(defend == "Yes", "🛡️", "🙈"),
+    style = if_else(defend == "Yes", "pepperoni", "hawaiian"),
+    pull  = if_else(defend == "Yes", 0, 16)
+  )
+
+pizza_pie(defend_counts, "Would you defend this pizza in public?")
+```
+
+## The good, the fine, the ugly
+
+```{r quotes, echo=FALSE}
+# Quotes must match the notes word for word; knitting stops if one doesn't.
+quotes <- tribble(
+  ~group, ~spot,         ~quote,
+  "good", "Dough Head",  "my all around favorite pizza",
+  "good", "Angelo's",    "crusty mountains of deliciousness",
+  "good", "Sally",       "defend to my grave",
+  "good", "Char",        "Crust held up fantastically",
+  "good", "Char",        "dessert bomb",
+  "fine", "Char",        "closer to a delicious cracker",
+  "fine", "Sally",       "liked the side dishes better",
+  "fine", "Pizzata",     "what I would make at home",
+  "fine", "Pizzata",     "especially after a night out",
+  "fine", "Dough Head",  "doing most things right",
+  "ugly", "Sorellina",   "none of my toppings stayed on",
+  "ugly", "Char",        "waiting 1 hour for pizza",
+  "ugly", "Sorellina",   "a gimmick but annoying",
+  "ugly", "Angelo's",    "forgettable average cheese",
+  "ugly", "Dough Head",  "too much jam for me"
+)
+
+check_quote <- function(spot, quote) {
+  notes <- pizza$notes[pizza$spot == spot]
+  if (!any(str_detect(notes, fixed(quote)), na.rm = TRUE)) {
+    stop("Not in the notes for ", spot, ": ", quote)
+  }
+}
+invisible(Map(check_quote, quotes$spot, quotes$quote))
+
+quote_card <- function(id, title) {
+  q <- filter(quotes, group == id)
+  div(class = paste0("pc-card pc-", id), h3(title),
+      lapply(q$quote, function(x) div(class = "pc-quote", paste0("“", x, "”"))))
+}
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 20px 0; }
+.pc-card { background: #fffdf4; border: 4px solid; border-radius: 18px; overflow: hidden; }
+.pc-card h3 { margin: 0 0 6px; padding: 10px 16px; font-size: 22px; font-weight: 800; }
+.pc-quote { padding: 9px 16px; font-size: 18px; font-weight: 700; line-height: 1.25; color: #4a2c1a; }
+.pc-good { border-color: #3a7d35; } .pc-good h3 { background: #3a7d35; color: #fff; }
+.pc-fine { border-color: #f6c453; } .pc-fine h3 { background: #f6c453; color: #4a2c1a; }
+.pc-ugly { border-color: #b5271d; } .pc-ugly h3 { background: #b5271d; color: #fff; }
+")),
+  div(class = "pc-cards",
+      quote_card("good", "🍕 The good"),
+      quote_card("fine", "😐 The fine"),
+      quote_card("ugly", "🫠 The ugly"))
+))
+```
+
+## Flop watch
+
+```{r flop, echo=FALSE}
+# One quote from each comment that mentions flopping
+flop_quotes <- tribble(
+  ~color,   ~spot,               ~quote,
+  "yellow", "Sally",             "If there were less flop, it would be top",
+  "red",    "Sorellina",         "so floppy :(",
+  "red",    "Angelo's",          "it majorly flopped",
+  "red",    "Paulie Gee's",      "too floppy/soggy",
+  "red",    "Dough Head",        "Some pizzas were floppier than others",
+  "green",  "Pizza Shackamaxon", "held up/did not flop",
+  "green",  "Pizzata",           "no flop"
+)
+invisible(Map(check_quote, flop_quotes$spot, flop_quotes$quote))
+
+flop_pill <- function(i) {
+  div(class = paste0("pc-pill pc-", flop_quotes$color[i]),
+      paste0("“", flop_quotes$quote[i], "”"))
+}
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 16px 0; }
+.pc-pill { border-radius: 18px; padding: 8px 18px; font-size: 18px; font-weight: 700; color: #fff; text-align: center; }
+.pc-red { background: #b5271d; } .pc-green { background: #3a7d35; }
+.pc-yellow { background: #f6c453; color: #4a2c1a; font-size: 26px; line-height: 1.25; padding: 14px 28px; }
+")),
+  div(class = "pc-pills", flop_pill(1)),
+  div(class = "pc-pills", lapply(2:nrow(flop_quotes), flop_pill))
+))
+```
+
+# Pizza component winners
+
+```{r winners, echo=FALSE}
+averages <- pizza |>
+  group_by(spot) |>
+  summarise(sides_n = sum(!is.na(sides)),
+            across(all_of(c(score_names, "sides")), \(x) mean(x, na.rm = TRUE))) |>
+  # Top pizza of the year: the six average scores added up, out of 60 (no sides)
+  mutate(total = rowSums(pick(all_of(score_names))))
+
+# Highest first; exact ties share a place
+rank_spots <- function(column) {
+  averages |>
+    filter(!is.nan(.data[[column]])) |>
+    mutate(score = round(.data[[column]], 6), place = min_rank(desc(score))) |>
+    arrange(place, spot)
+}
+
+medal <- function(place) if (place <= 3) c("🥇", "🥈", "🥉")[place] else place
+
+ranking_card <- function(column, title) {
+  r <- rank_spots(column)
+  div(class = "pc-rank", h3(title), lapply(seq_len(nrow(r)), function(i) {
+    div(class = paste("pc-rank-row", if (r$place[i] == 1) "pc-first"),
+        span(class = "pc-place", medal(r$place[i])),
+        span(class = "pc-name", r$spot[i],
+             if (column == "sides") tags$small(sprintf("(%d)", r$sides_n[i]))),
+        span(class = "pc-num", sprintf("%.1f", r$score[i])))
+  }),
+  if (column == "sides") div(class = "pc-rank-note", "(number of people who rated them)"))
+}
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-ranks { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin: 18px 0; }
+.pc-rank { background: #fffdf4; border: 4px solid #d98a3d; border-radius: 18px; overflow: hidden; padding-bottom: 8px; }
+.pc-rank h3 { margin: 0 0 6px; padding: 9px 16px; background: #f6c453; color: #b5271d; font-size: 22px; font-weight: 800; }
+.pc-rank-row { display: flex; align-items: center; padding: 3px 16px; font-size: 16px; }
+.pc-first { font-size: 19px; font-weight: 800; }
+.pc-place { width: 34px; flex: none; } .pc-name { flex: 1; }
+.pc-num { font-weight: 800; color: #b5271d; }
+.pc-rank-note { padding: 4px 16px 0; font-size: 13px; color: #7a5a44; }
+")),
+  div(class = "pc-ranks",
+      ranking_card("crust", "🥖 Best crust"),
+      ranking_card("sauce", "🍅 Best sauce"),
+      ranking_card("cheese", "🧀 Best cheese"),
+      ranking_card("toppings", "🍄 Best toppings"),
+      ranking_card("experience", "🎉 Best experience"),
+      ranking_card("sides", "🥗 Best sides"))
+))
+```
+
+# Top pizza
+
+```{r podium, echo=FALSE}
+totals <- rank_spots("total")
+podium <- head(totals, 3)
+stopifnot(identical(podium$place, 1:3))   # a tie here would need a new podium design
+
+podium_step <- function(i, style) {
+  whole <- tibble(label = "pizza", n = 1, style = style, icon = "")
+  div(class = paste0("pc-step pc-step-", i),
+      if (i == 1) div(class = "pc-crown", "👑"),
+      div(class = "pc-step-pizza", mini_pizza(whole, podium$spot[i], seed = 300 + i)),
+      div(class = "pc-step-name", podium$spot[i]),
+      div(class = "pc-block", div(class = "pc-block-place", i),
+          div(class = "pc-block-score", tags$b(sprintf("%.1f", podium$score[i])), "out of 60")))
+}
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-stage { min-height: min(80vh, 700px); display: flex; flex-direction: column; align-items: center;
+            justify-content: center; text-align: center; }
+.pc-drumroll { font-size: clamp(34px, 7vw, 64px); font-weight: 800; color: #b5271d; line-height: 1.15; }
+.pc-drums { font-size: clamp(64px, 15vw, 140px); line-height: 1.2; }
+.pc-drums span { display: inline-block; animation: pc-shake .28s infinite alternate; }
+.pc-drums span:nth-child(2) { animation-delay: .09s; } .pc-drums span:nth-child(3) { animation-delay: .18s; }
+@keyframes pc-shake { from { transform: rotate(-9deg) translateY(3px); } to { transform: rotate(9deg) translateY(-7px); } }
+.pc-podium { display: flex; align-items: flex-end; justify-content: center; gap: 8px; width: 100%;
+             max-width: 720px; margin: 34px auto 28px; }
+.pc-step { flex: 1; min-width: 0; text-align: center; }
+.pc-step-pizza svg { width: 72% !important; max-width: 150px; margin: 0 auto; }
+.pc-step-1 .pc-step-pizza svg { width: 92% !important; max-width: 200px; }
+.pc-crown { font-size: 46px; line-height: 1; }
+.pc-step-name { font-size: clamp(15px, 3.4vw, 24px); font-weight: 800; line-height: 1.15; margin: 10px 0; }
+.pc-block { border-radius: 14px 14px 0 0; padding-top: 10px; background: #f6c453; border: 4px solid #b5271d; color: #b5271d; }
+.pc-block-place { font-size: 46px; font-weight: 800; line-height: 1; }
+.pc-block-score { font-size: 14px; margin-top: 6px; color: #4a2c1a; } .pc-block-score b { display: block; font-size: 24px; }
+.pc-step-1 .pc-block { height: 210px; }
+.pc-step-2 .pc-block { height: 160px; }
+.pc-step-3 .pc-block { height: 130px; }
+.pc-rest { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 22px; font-size: 16px; margin-bottom: 50px; }
+.pc-rest b { color: #b5271d; }
+/* The podium pops up third, second, first when you scroll to it */
+.pc-wait .pc-step { opacity: 0; transform: translateY(60px); }
+.pc-step { transition: opacity .6s, transform .6s cubic-bezier(.2, 1.5, .5, 1); }
+.pc-step-3 { transition-delay: .3s; } .pc-step-2 { transition-delay: 1.1s; } .pc-step-1 { transition-delay: 2.1s; }
+.pc-rest { transition: opacity .6s 2.9s; } .pc-wait .pc-rest { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .pc-drums span { animation: none; } .pc-step, .pc-rest { transition: none; } }
+")),
+  div(class = "pc-stage", div(class = "pc-drumroll", "Drum roll please...")),
+  div(class = "pc-stage", div(class = "pc-drums", `aria-hidden` = "true", span("🥁"), span("🥁"), span("🥁"))),
+  div(class = "pc-stage", id = "pc-finale",
+      div(class = "pc-drumroll", "Top pizza of the year"),
+      div(class = "pc-podium",
+          podium_step(2, "pepperoni"), podium_step(1, "loaded"), podium_step(3, "margherita")),
+      div(class = "pc-rest", lapply(4:nrow(totals), function(i) {
+        span(paste0(totals$place[i], ". ", totals$spot[i]), tags$b(sprintf("%.1f", totals$score[i])))
+      }))),
+  tags$script(HTML("
+(function () {
+  var finale = document.getElementById('pc-finale');
+  if (!('IntersectionObserver' in window)) return;
+  finale.classList.add('pc-wait');
+  // Resets once it's off screen, so jumping past it from the map doesn't use it up
+  new IntersectionObserver(function (seen) {
+    var now = seen[seen.length - 1];
+    if (now.intersectionRatio >= 0.35) finale.classList.remove('pc-wait');
+    else if (!now.isIntersecting) finale.classList.add('pc-wait');
+  }, { threshold: [0, 0.35] }).observe(finale);
+})();
+"))
+))
+```
+
+# Breaking down the pizza
+
+Each slice is one score, averaged across everyone who rated it. Longer slices
+are better, and the dotted circle is a perfect 10.
+
+```{r spots, echo=FALSE}
+spot_quotes <- tribble(
+  ~spot,               ~quote,
+  "Square Pie",        "toppings and sauce were great",
+  "Sally",             "The ricotta and kale caesar salad were excellent",
+  "Pizza Shackamaxon", "good crispy crust, yummy toppings and pairings",
+  "Char",              "It was amazing once we had it",
+  "Angelo's",          "A pizza place of dichotomies",
+  "Sorellina",         "Ricotta stuffed crust saved this",
+  "Pizzata",           "Roman style is the superior order here",
+  "Paulie Gee's",      "Cool spot, music too loud",
+  "Dough Head",        "really fun toppings very yummy!!!"
+)
+invisible(Map(check_quote, spot_quotes$spot, spot_quotes$quote))
+
+spot_card <- function(i) {
+  place   <- spots[i, ]
+  ratings <- filter(pizza, spot == place$spot)
+  scores  <- sapply(ratings[score_names], mean, na.rm = TRUE)
+  votes   <- vibes |>
+    mutate(n = sapply(label, function(l) sum(str_ends(ratings$vibe, fixed(l)))))
+  stopifnot(sum(votes$n) == nrow(ratings))
+  sides   <- ratings$sides[!is.na(ratings$sides)]
+  quote   <- spot_quotes$quote[spot_quotes$spot == place$spot]
+
+  div(class = "pc-spot", id = paste0("spot-", place$stop),
+    div(class = "pc-spot-head",
+        h3(paste0(place$stop, ". ", place$spot)),
+        span(paste(place$neighborhood, "·", place$month, "·", place$raters, "ratings"))),
+    div(class = "pc-spot-body",
+      div(class = "pc-score", score_pizza(scores, place$spot, seed = 100 + i)),
+      div(class = "pc-side",
+        div(class = "pc-side-title", "The vibe check"),
+        div(class = "pc-vibe",
+            mini_pizza(votes, place$spot, seed = 200 + i),
+            div(lapply(which(votes$n > 0), function(v) {
+              div(class = "pc-vote", paste(votes$icon[v], "×", votes$n[v]),
+                  tags$small(votes$label[v]))
+            }))),
+        div(class = "pc-fact", tags$b(sum(ratings$defend == "Yes"), "of", nrow(ratings)),
+            "would defend it in public"),
+        if (length(sides) > 0) div(class = "pc-fact", "Sides and drinks:",
+            tags$b(sprintf("%.1f", mean(sides))),
+            sprintf("(%d %s)", length(sides), if (length(sides) == 1) "rating" else "ratings")),
+        if (length(quote) > 0) div(class = "pc-spot-quote", paste0("“", quote, "”"))
+      )
+    )
+  )
+}
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-spot { background: #fffdf4; border: 4px solid #d98a3d; border-radius: 18px; overflow: hidden; margin: 22px 0; scroll-margin-top: 20px; }
+.pc-spot-head { background: #f6c453; padding: 10px 20px; display: flex; flex-wrap: wrap;
+                align-items: baseline; gap: 2px 16px; }
+.pc-spot-head h3 { margin: 0; font-size: 25px; font-weight: 800; color: #b5271d; }
+.pc-spot-body { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 16px 20px; }
+.pc-score { flex: 1 1 400px; min-width: 0; }
+.pc-side { flex: 1 1 260px; font-size: 16px; }
+.pc-vibe { display: flex; align-items: center; gap: 18px; margin-bottom: 12px; }
+.pc-side-title { font-size: 20px; font-weight: 800; color: #b5271d; margin-bottom: 8px; }
+.pc-vote { font-size: 21px; font-weight: 800; line-height: 1.25; margin: 6px 0; }
+.pc-vote small { display: block; font-size: 14px; font-weight: 400; color: #4a2c1a; }
+.pc-fact { margin: 5px 0; } .pc-fact b { color: #b5271d; font-size: 19px; }
+.pc-spot-quote { margin-top: 14px; font-size: 19px; font-weight: 800; line-height: 1.3; }
+@media (max-width: 600px) { .pc-score { flex-basis: 100%; } }
+")),
+  lapply(seq_len(nrow(spots)), spot_card)
+))
+```
+
+# Pizza club awards
+
+```{r awards, echo=FALSE}
+per_rating <- pizza |>
+  mutate(score = rowMeans(pick(all_of(score_names)), na.rm = TRUE),
+         tens = rowSums(pick(all_of(c(score_names, "sides"))) == 10, na.rm = TRUE)) |>
+  # Compare each score with everyone else's at the same spot
+  group_by(spot) |>
+  mutate(vs_others = score - (sum(score) - score) / (n() - 1)) |>
+  ungroup()
+
+per_person <- per_rating |>
+  group_by(name) |>
+  summarise(visits = n(), vs_others = mean(vs_others), tens = sum(tens), comments = sum(!is.na(notes)),
+            seconds = sum(str_detect(vibe, "eat this again")),
+            conflicted = sum(defend == "Yes" & str_detect(vibe, "It’s fine")))
+
+# Checks the data still backs up an award before handing it out
+award <- function(icon, title, name, wins, reason) {
+  winner <- per_person$name[which(wins)]
+  if (!identical(winner, name)) {
+    stop("'", title, "' no longer belongs to ", name, ". The data says: ",
+         paste(winner, collapse = ", "))
+  }
+  div(class = "pc-award", div(class = "pc-award-icon", icon),
+      div(class = "pc-award-title", title), div(class = "pc-award-name", name),
+      div(class = "pc-award-why", reason))
+}
+of <- function(person, column) per_person[[column]][per_person$name == person]
+p  <- per_person
+
+browsable(tagList(
+  tags$style(HTML("
+.pc-awards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px; margin: 18px 0 60px; }
+.pc-award { background: #fffdf4; border: 4px solid #d98a3d; border-radius: 18px; overflow: hidden; text-align: center; padding-bottom: 18px; }
+.pc-award-icon { font-size: 58px; line-height: 1.2; padding-top: 14px; }
+.pc-award-title { background: #f6c453; color: #b5271d; font-size: 21px; font-weight: 800; padding: 8px 12px; margin: 12px 0; }
+.pc-award-name { font-size: 30px; font-weight: 800; line-height: 1.2; }
+.pc-award-why { font-size: 16px; padding: 4px 18px 0; }
+")),
+  div(class = "pc-awards",
+    award("🧐", "Toughest critic", "Diana", p$vs_others == min(p$vs_others),
+          "Gave the lowest scores compared with everyone else at the same spots."),
+    award("💛", "Most generous", "Liz", p$vs_others == max(p$vs_others) & p$tens == max(p$tens),
+          sprintf("Gave the highest scores compared with everyone else, including %d perfect 10s.", of("Liz", "tens"))),
+    award("😵‍💫", "Most conflicted", "Seth", p$conflicted > 0,
+          "Said “It’s fine”, then vowed to defend it in public. Twice."),
+    # Picked from the comments rather than the scores
+    award("🍮", "Here for the extras", "Ilaina", p$name == "Ilaina",
+          "Saved by the side dishes, the sticky toffee pudding and the stuffed crust."),
+    award("🤐", "Strong, silent type", "Alisha", p$comments == 0,
+          "Zero written comments. Let the scores do the talking."),
+    award("😋", "Always up for seconds", "Brett", p$seconds == max(p$seconds),
+          "Would consistently “eat this again”, more than anyone else.")
+  )
+))
+stopifnot(of("Seth", "conflicted") == 2, setequal(p$name, c("Alisha", "Brett", "Diana", "Ilaina", "Liz", "Seth")))
+```
