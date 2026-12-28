@@ -2,3 +2,8 @@
 
 # Original form responses (has full names)
 data/pizza_club_2026.xlsx
+
+# RStudio session files (.RData can contain the original responses)
+.RData
+.Rhistory
+.Rproj.user
