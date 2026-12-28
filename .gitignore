@@ -7,3 +7,6 @@ data/pizza_club_2026.xlsx
 .RData
 .Rhistory
 .Rproj.user
+
+# Backup award ideas, just for sharing by hand
+award_ideas.txt
